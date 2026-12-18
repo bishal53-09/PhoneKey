@@ -61,7 +61,7 @@ class ProtocolTest {
 
 class PairingLinkBtTest {
     @Test fun parsesBluetoothAddress() {
-        val l = PairingLink.parse("phonekey://pair?v=1&host=1.2.3.4:47821&fp=${"ab".repeat(32)}&sid=0011&sec=AAECAwQFBgcICQoLDA0ODw&name=x&bt=c8:a3:e8:85:4a:78")
+        val l = PairingLink.parse("phonekey://pair?v=1&host=1.2.3.4:47821&fp=${"ab".repeat(32)}&sid=0011&sec=AAECAwQFBgcICQoLDA0ODw&name=x&bt=00:11:22:33:44:55")
         assertEquals("00:11:22:33:44:55", l.bt)
         assertNull(PairingLink.parse("phonekey://pair?v=1&host=1.2.3.4:47821&fp=${"ab".repeat(32)}&sid=0011&sec=AAECAwQFBgcICQoLDA0ODw").bt)
         assertThrows(IllegalArgumentException::class.java) { PairingLink.parse("phonekey://pair?v=1&host=1.2.3.4:47821&fp=${"ab".repeat(32)}&sid=1&sec=AAECAwQFBgcICQoLDA0ODw&bt=zz") }
