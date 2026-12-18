@@ -11,7 +11,7 @@ ANDROID_HOME ?= $(HOME)/Library/Android/sdk
 # Gradle 8.13 does not run on JDK 25; use 17 (or 21).
 JAVA_HOME_ANDROID ?= $(shell /usr/libexec/java_home -v 17 2>/dev/null || /usr/libexec/java_home -v 21 2>/dev/null)
 LDFLAGS :=
-PAM_LINK = -dynamiclib -arch arm64 -arch x86_64 -o $(BUILD)/pam_phonekey.so linux/pam/pam_phonekey.c -lpam
+PAM_LINK = -dynamiclib -arch arm64 -arch arm64e -arch x86_64 -o $(BUILD)/pam_phonekey.so linux/pam/pam_phonekey.c -lpam
 INSTALL_SCRIPT = ./scripts/install-macos.sh
 UNINSTALL_SCRIPT = ./scripts/uninstall-macos.sh
 PKG_HINT = brew install python qrencode (and Xcode command line tools: xcode-select --install); then: python3 -m venv .venv && .venv/bin/pip install cryptography; make PYTHON=.venv/bin/python ...

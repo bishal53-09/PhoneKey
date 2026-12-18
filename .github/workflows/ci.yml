@@ -59,9 +59,13 @@ jobs:
           sudo PHONEKEY_PYTHON="$(command -v python3)" ./scripts/install-macos.sh > /dev/null
           sudo /usr/local/bin/phonekey-pam enable sudo
           # The runner's own sudo never asks for a password, so use a throw-away admin user that must authenticate through PAM.
+          echo "== architectures"; lipo -archs /usr/bin/sudo; lipo -archs /usr/local/lib/pam/pam_phonekey.so; uname -m; nvram boot-args 2>&1 | head -1
+          echo "== pam files"; cat /etc/pam.d/sudo_local; ls -l /usr/local/lib/pam/
           sudo sysadminctl -addUser pkprobe -password 'pk-probe-pw-1' -admin 2>&1 | tail -2 || true
           sudo -u pkprobe -H sh -c 'sudo -k; echo "pk-probe-pw-1" | sudo -S -p "" true; echo "inner sudo exit status: $?"' 2>&1 | tee /tmp/probe.txt || true
           sudo /usr/local/bin/phonekey logs -n 10 2>&1 | tee -a /tmp/probe.txt
+          echo "== system log (sudo / pam / phonekey)"
+          sudo log show --last 3m --info --debug --predicate 'process == "sudo" OR eventMessage CONTAINS[c] "phonekey" OR eventMessage CONTAINS[c] "openpam"' 2>&1 | grep -iE "pam|phonekey|dlopen|arch|library" | tail -15 || true
           sudo sysadminctl -deleteUser pkprobe 2>&1 | tail -1 || true
           sudo ./scripts/uninstall-macos.sh --purge
           grep -q "auth_unavailable" /tmp/probe.txt && echo "RESULT: the system sudo loaded pam_phonekey.so and asked the daemon" || { echo "RESULT: no sign the module ran"; exit 1; }
