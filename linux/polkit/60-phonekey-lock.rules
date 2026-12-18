@@ -1,0 +1,5 @@
+// PhoneKey: let the unprivileged phonekey service lock screens (and nothing else).
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.login1.lock-sessions" && subject.user == "phonekey")
+        return polkit.Result.YES;
+});

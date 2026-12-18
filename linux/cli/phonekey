@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""phonekey: manage the PhoneKey daemon. Needs root (sudo phonekey ...)."""
+import argparse, getpass, json, os, shutil, socket, struct, subprocess, sys, time
+
+sys.path.insert(0, os.environ.get("PHONEKEY_LIB", "/usr/lib/phonekey"))
+RUN_DIR = os.environ.get("PHONEKEY_RUN_DIR", "/run/phonekey")
+
+
+class Admin:
+    def __init__(self):
+        self.s = socket.socket(socket.AF_UNIX)
+        self.s.settimeout(200)
+        try:
+            self.s.connect(os.path.join(RUN_DIR, "admin.sock"))
+        except (FileNotFoundError, ConnectionRefusedError):
+            sys.exit("phonekeyd is not running (try: sudo systemctl start phonekeyd)")
+        except PermissionError:
+            sys.exit("permission denied: run with sudo")
+
+    def send(self, obj):
+        data = json.dumps(obj).encode()
+        self.s.sendall(struct.pack(">I", len(data)) + data)
+
+    def recv(self):
+        hdr = self._exact(4)
+        if not hdr:
+            sys.exit("daemon closed the connection (are you root?)")
+        return json.loads(self._exact(struct.unpack(">I", hdr)[0]))
+
+    def _exact(self, n):
+        buf = b""
+        while len(buf) < n:
+            c = self.s.recv(n - len(buf))
+            if not c:
+                return b"" if not buf else sys.exit("short read")
+            buf += c
+        return buf
+
+
+def call(**kw):
+    a = Admin(); a.send(kw); return a.recv()
+
+
+def default_user():
+    return os.environ.get("SUDO_USER") or getpass.getuser()
+
+
+def cmd_status(a):
+    r = call(op="status")
+    print("PhoneKey daemon: running\n  host:        %s (%s)\n  port:        %d\n  bluetooth:   %s\n  cert sha256: %s\n  paired:      %d device(s), %d connected"
+          % (r["host_name"], r["host_id"], r["port"], r.get("bluetooth") or "unavailable", r["fingerprint"], r["devices"], len(r["connected"])))
+
+
+def cmd_devices(a):
+    ds = call(op="devices")["devices"]
+    if not ds:
+        return print("No paired devices. Run: sudo phonekey pair")
+    print("%-34s %-20s %-16s %-9s %s" % ("DEVICE_ID", "NAME", "STATE", "HW-KEY", "USERS"))
+    for d in ds:
+        print("%-34s %-20s %-16s %-9s %s" % (d["device_id"], d["name"], ("online/" + (d.get("via") or "?")) if d["connected"] else "offline",
+                                             "yes" if d["hardware_backed"] else "NO", ",".join(d["users"])))
+
+
+def cmd_revoke(a):
+    r = call(op="revoke", id=a.device_id)
+    sys.exit("revoke failed: %s" % r.get("error")) if not r["ok"] else print("Revoked", r["device_id"])
+
+
+def cmd_logs(a):
+    for e in call(op="logs", n=a.n)["entries"]:
+        ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(e.pop("ts")))
+        print(ts, e.pop("event"), " ".join("%s=%s" % kv for kv in e.items()))
+
+
+def cmd_test(a):
+    user = a.user or default_user()
+    print("Sending a test request for user %s — approve it on your phone..." % user)
+    r = call(op="test", user=user)["result"]
+    print("Result:", r)
+    sys.exit(0 if r == "ok" else 1)
+
+
+def cmd_pair(a):
+    users = a.user or [default_user()]
+    c = Admin(); c.send(dict(op="pair", users=users))
+    r = c.recv()
+    if not r["ok"]:
+        sys.exit(r["error"])
+    print("Scan this QR code with the PhoneKey app (valid %d s). Users allowed: %s\n" % (r["expires_in"], ", ".join(users)))
+    if shutil.which("qrencode"):
+        subprocess.run(["qrencode", "-t", "ANSIUTF8", r["uri"]])
+    else:
+        print("(install 'qrencode' to show a QR code here)")
+    print("\nPairing link:", r["uri"], "\n")
+    ev = c.recv()
+    if ev.get("event") != "sas":
+        sys.exit("pairing %s" % ev.get("event", "failed"))
+    print("Phone: %s  (hardware-backed key: %s)" % (ev["device_name"], "yes" if ev["hardware_backed"] else "NO"))
+    print("Confirmation code: %s" % ev["sas"])
+    try:
+        ans = input("Does the phone show the SAME code? [y/N] ").strip().lower() == "y"
+    except (EOFError, KeyboardInterrupt):   # no answer == no
+        print(); ans = False
+    c.send(dict(confirm=ans))
+    ev = c.recv()
+    print("Paired. Device id:", ev["device_id"]) if ev.get("event") == "paired" else sys.exit("Pairing not completed.")
+
+
+def main():
+    p = argparse.ArgumentParser(prog="phonekey", description="Approve Ubuntu authentication with your phone's fingerprint")
+    sp = p.add_subparsers(dest="cmd", required=True)
+    sp.add_parser("status").set_defaults(f=cmd_status)
+    q = sp.add_parser("pair", help="pair a new phone (shows a QR code)")
+    q.add_argument("--user", action="append", help="Linux user the phone may approve (repeatable; default: you)")
+    q.set_defaults(f=cmd_pair)
+    sp.add_parser("devices").set_defaults(f=cmd_devices)
+    q = sp.add_parser("revoke"); q.add_argument("device_id", metavar="DEVICE_ID"); q.set_defaults(f=cmd_revoke)
+    q = sp.add_parser("test", help="send a test approval request"); q.add_argument("--user"); q.set_defaults(f=cmd_test)
+    q = sp.add_parser("logs"); q.add_argument("-n", type=int, default=30); q.set_defaults(f=cmd_logs)
+    a = p.parse_args()
+    a.f(a)
+
+
+if __name__ == "__main__":
+    main()

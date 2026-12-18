@@ -1,0 +1,28 @@
+name: Release
+# Push a tag like v0.1.0 to publish phonekey.apk (+ checksum) as a GitHub release. See docs/releasing.md.
+on:
+  push: { tags: ['v*'] }
+permissions: { contents: write }
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - name: Test and build
+        working-directory: android
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
+      - name: Collect
+        run: |
+          mkdir out && cp android/app/build/outputs/apk/debug/app-debug.apk out/phonekey.apk
+          (cd out && sha256sum phonekey.apk > phonekey.apk.sha256)
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/phonekey.apk
+            out/phonekey.apk.sha256
+          generate_release_notes: true
+          body: |
+            **Note:** this APK is signed with a CI *debug* key (no release key is configured yet), so a later release cannot be installed over it —
+            uninstall first (you will need to pair again). Install with `curl -fsSL https://raw.githubusercontent.com/bishal53-09/PhoneKey/main/get.sh | bash`.

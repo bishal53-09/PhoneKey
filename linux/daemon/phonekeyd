@@ -1,0 +1,5 @@
+#!/usr/bin/python3 -I
+import os, sys
+sys.path.insert(0, os.environ.get("PHONEKEY_LIB", "/usr/lib/phonekey"))
+from phonekey.server import main
+main()
