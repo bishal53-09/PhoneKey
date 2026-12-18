@@ -10,10 +10,12 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pwd.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <syslog.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -45,6 +47,11 @@
 #define PK_NOSIGNAL 0          /* macOS: SO_NOSIGPIPE is set on the socket instead */
 #endif
 #define PK_EXPORT __attribute__((visibility("default")))
+
+/* Diagnostics only: never the user, command line or anything secret. Failures at NOTICE, normal entry at DEBUG
+ * (Linux: journalctl -t sudo | grep pam_phonekey;  macOS: log show --predicate 'eventMessage CONTAINS "pam_phonekey"' --info --debug). */
+static void plog(int prio, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void plog(int prio, const char *fmt, ...) { va_list ap; va_start(ap, fmt); vsyslog(LOG_AUTHPRIV | prio, fmt, ap); va_end(ap); }
 
 static long now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000L + t.tv_nsec / 1000000L; }
 
@@ -151,13 +158,14 @@ PK_EXPORT PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int 
     }
     if (server_uid < 0) {                                   /* default: the dedicated daemon system user */
         struct passwd *pw = getpwnam(SERVER_USER);
-        if (!pw) return PAM_AUTHINFO_UNAVAIL;
+        if (!pw) { plog(LOG_NOTICE, "pam_phonekey: service user %s not found", SERVER_USER); return PAM_AUTHINFO_UNAVAIL; }
         server_uid = pw->pw_uid;
     }
     const char *user = NULL, *service = NULL;
     if (pam_get_user(pamh, &user, NULL) != PAM_SUCCESS || !valid_name(user)) return PAM_IGNORE;
     if (pam_get_item(pamh, PAM_SERVICE, (const void **)&service) != PAM_SUCCESS || !valid_name(service)) return PAM_IGNORE;
 
+    plog(LOG_DEBUG, "pam_phonekey: called for service %s (server_uid %ld)", service, server_uid);
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return PAM_AUTHINFO_UNAVAIL;
     fcntl(fd, F_SETFD, FD_CLOEXEC);
@@ -167,15 +175,15 @@ PK_EXPORT PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int 
     struct sockaddr_un sa = { .sun_family = AF_UNIX };
     if (strlen(sockpath) >= sizeof sa.sun_path) { close(fd); return PAM_AUTHINFO_UNAVAIL; }
     strcpy(sa.sun_path, sockpath);
-    if (connect(fd, (struct sockaddr *)&sa, sizeof sa) < 0) { close(fd); return PAM_AUTHINFO_UNAVAIL; }   /* daemon down -> password */
+    if (connect(fd, (struct sockaddr *)&sa, sizeof sa) < 0) { plog(LOG_NOTICE, "pam_phonekey: cannot connect to %s: %s (password fallback)", sockpath, strerror(errno)); close(fd); return PAM_AUTHINFO_UNAVAIL; }   /* daemon down -> password */
 
     /* never talk to a socket not served by the real daemon */
 #ifdef __APPLE__
     uid_t peer_euid; gid_t peer_egid;
-    if (getpeereid(fd, &peer_euid, &peer_egid) < 0 || (long)peer_euid != server_uid) { close(fd); return PAM_AUTHINFO_UNAVAIL; }
+    if (getpeereid(fd, &peer_euid, &peer_egid) < 0 || (long)peer_euid != server_uid) { plog(LOG_NOTICE, "pam_phonekey: socket owner uid %ld, expected %ld: refusing", (long)peer_euid, server_uid); close(fd); return PAM_AUTHINFO_UNAVAIL; }
 #else
     struct ucred cr; socklen_t cl = sizeof cr;
-    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cr, &cl) < 0 || (long)cr.uid != server_uid) { close(fd); return PAM_AUTHINFO_UNAVAIL; }
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cr, &cl) < 0 || (long)cr.uid != server_uid) { plog(LOG_NOTICE, "pam_phonekey: socket owner uid %ld, expected %ld: refusing", (long)cr.uid, server_uid); close(fd); return PAM_AUTHINFO_UNAVAIL; }
 #endif
 
     char detail[400], body[768];
@@ -197,8 +205,9 @@ PK_EXPORT PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int 
         else if ((rc = read_deadline(fd, resp, rl, deadline, pamh, &told)) == 0) resp[rl] = 0;
     }
     close(fd);
-    if (rc != 0) return PAM_AUTHINFO_UNAVAIL;                 /* timeout / daemon died mid-request -> password */
+    if (rc != 0) { plog(LOG_NOTICE, "pam_phonekey: no answer (%s); password fallback", rc == -2 ? "timeout" : "connection lost"); return PAM_AUTHINFO_UNAVAIL; }   /* timeout / daemon died mid-request -> password */
     if (!strcmp(resp, "{\"result\":\"ok\"}")) return PAM_SUCCESS;   /* the ONLY success path: exact reply from the verified daemon */
+    plog(LOG_NOTICE, "pam_phonekey: daemon replied %s", resp);
     if (!strcmp(resp, "{\"result\":\"unsupported\"}")) return PAM_IGNORE;
     if (!strcmp(resp, "{\"result\":\"denied\"}") || !strcmp(resp, "{\"result\":\"ratelimited\"}")) return PAM_AUTH_ERR;
     return PAM_AUTHINFO_UNAVAIL;

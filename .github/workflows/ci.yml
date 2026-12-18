@@ -65,7 +65,7 @@ jobs:
           sudo -u pkprobe -H sh -c 'sudo -k; echo "pk-probe-pw-1" | sudo -S -p "" true; echo "inner sudo exit status: $?"' 2>&1 | tee /tmp/probe.txt || true
           sudo /usr/local/bin/phonekey logs -n 10 2>&1 | tee -a /tmp/probe.txt
           echo "== system log (sudo / pam / phonekey)"
-          sudo log show --last 3m --info --debug --predicate 'process == "sudo" OR eventMessage CONTAINS[c] "phonekey" OR eventMessage CONTAINS[c] "openpam"' 2>&1 | grep -iE "pam|phonekey|dlopen|arch|library" | tail -15 || true
+          sudo log show --last 3m --info --debug --predicate 'process == "sudo" OR eventMessage CONTAINS[c] "phonekey" OR eventMessage CONTAINS[c] "openpam"' 2>&1 | grep -iE "pam|phonekey|dlopen|arch|library" | grep -v "AMFI\|opendirectoryd\|launchd\|loginwindow\|BTM" | tail -25 || true
           sudo sysadminctl -deleteUser pkprobe 2>&1 | tail -1 || true
           sudo ./scripts/uninstall-macos.sh --purge
           grep -q "auth_unavailable" /tmp/probe.txt && echo "RESULT: the system sudo loaded pam_phonekey.so and asked the daemon" || { echo "RESULT: no sign the module ran"; exit 1; }
