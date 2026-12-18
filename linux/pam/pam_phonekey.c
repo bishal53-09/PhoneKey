@@ -53,7 +53,9 @@ static void info(pam_handle_t *h, const char *text) {
     if (pam_get_item(h, PAM_CONV, &c) != PAM_SUCCESS || !c) return;
     const struct pam_conv *conv = c;
     if (!conv->conv) return;
-    struct pam_message m = { PAM_TEXT_INFO, text };
+    char buf[160];                                  /* OpenPAM's struct wants a mutable char *, Linux-PAM a const one */
+    snprintf(buf, sizeof buf, "%s", text);
+    struct pam_message m = { PAM_TEXT_INFO, buf };
     const struct pam_message *pm = &m;
     struct pam_response *resp = NULL;
     if (conv->conv(1, &pm, &resp, conv->appdata_ptr) == PAM_SUCCESS && resp) { free(resp->resp); free(resp); }
