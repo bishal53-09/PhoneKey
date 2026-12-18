@@ -54,7 +54,7 @@ install -m 0644 -o root -g wheel linux/daemon/phonekey/*.py "$LIB/phonekey/"
 install -m 0755 -o root -g wheel linux/daemon/phonekeyd "$LIB/phonekeyd"
 install -m 0755 -o root -g wheel linux/cli/phonekey "$LIB/phonekey-cli"
 install -m 0755 -o root -g wheel scripts/pam-config.sh "$LIB/pam-config.sh"
-printf '#!/bin/sh\nexec "%s/venv/bin/python" -I "%s/phonekey-cli" "$@"\n' "$LIB" "$LIB" > /usr/local/bin/phonekey
+printf '#!/bin/sh\nexec "%s/venv/bin/python" -I -u "%s/phonekey-cli" "$@"\n' "$LIB" "$LIB" > /usr/local/bin/phonekey
 chown root:wheel /usr/local/bin/phonekey; chmod 0755 /usr/local/bin/phonekey
 ln -sf "$LIB/pam-config.sh" /usr/local/bin/phonekey-pam      # /usr/local/bin is on every default PATH (sbin is not)
 install -m 0755 -o root -g wheel build/pam_phonekey.so "$PAMDIR/pam_phonekey.so"
