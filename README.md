@@ -14,12 +14,12 @@ tests/      protocol, integration (simulated phone + real libpam)
 docs/       installation, pairing, security, architecture, troubleshooting
 ```
 
-## Install (Ubuntu with systemd, Android 11+; tested on Ubuntu 26.04 only)
+## Install (Ubuntu with systemd, or macOS; Android 11+ phone)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/bishal53-09/PhoneKey/main/get.sh | bash
 ```
-This downloads PhoneKey to `~/.local/share/phonekey` and starts a guided setup (it never runs anything privileged without asking).
+The script detects your OS (Ubuntu / macOS — see [docs/macos.md](docs/macos.md) for what the Mac version covers). It downloads PhoneKey to `~/.local/share/phonekey` and starts a guided setup (it never runs anything privileged without asking).
 Prefer to read it first: `curl -fsSL .../get.sh | less`, or `git clone https://github.com/bishal53-09/PhoneKey && cd PhoneKey && ./scripts/setup.sh`.
 
 ## Quick start (details: [docs/installation.md](docs/installation.md))
@@ -44,6 +44,7 @@ Bluetooth; both carry the same pinned TLS 1.3 session, so Bluetooth is no less s
 | Protocol, daemon, CLI, PAM module | Implemented; **53 automated tests pass** (simulated phone, real libpam). Daemon is Python, not Rust (Rust could not be installed in the build environment). |
 | Android app | Implemented. Builds, 7 JVM unit tests pass. **Verified on one physical phone (Samsung SM-S948B, Android 17 / SDK 37):** pairing via QR, fingerprint approval, `sudo` approval. Three real-device bugs were found and fixed that the simulator could not catch (startup crash from an old `fragment` dependency, mobile-data routing, network write on the UI thread). Other phones, the reject/cancel/timeout paths on-device, and the screen-off notification are untested. |
 | Installer / systemd unit | `make install` ran as root on Ubuntu 26.04; daemon runs hardened as user `phonekey`. Uninstall not yet exercised. |
+| macOS | Wi-Fi + `sudo` only (no Bluetooth, no lock/unlock). Verified in CI on a real macOS runner (build for arm64 + x86_64, tests, real OpenPAM, launchd install/uninstall). **Not yet tested with a real phone on a Mac.** See [docs/macos.md](docs/macos.md). |
 | sudo integration | `make pam-sudo` verified with real `sudo`. |
 | Graphical auth dialogs (polkit) | `make pam-polkit`; PAM-file handling tested in a sandbox. **Real-dialog test pending.** |
 | Lock-screen unlock | `make pam-gdm`: when you already have a session, the `gdm-password` prompt asks the phone (purpose `unlock`). Logic tested with simulated phone + real libpam; **not yet tested on a real lock screen**. The boot login screen stays password-only by default (`allow_login` opt-in) because it cannot unlock the keyring. |
