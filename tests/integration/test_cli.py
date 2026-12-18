@@ -9,7 +9,7 @@ CLI = ROOT + "/linux/cli/phonekey"
 
 class CliTests(DaemonCase):
     async def cli(self, *args, stdin=None, user="alice"):
-        env = dict(os.environ, PHONEKEY_RUN_DIR=self.cfg.run_dir, SUDO_USER=user)
+        env = dict(os.environ, PHONEKEY_RUN_DIR=self.cfg.run_dir, PHONEKEY_LIB=ROOT + "/linux/daemon", SUDO_USER=user)
         p = await asyncio.create_subprocess_exec(sys.executable, "-I", CLI, *args, env=env, stdin=asyncio.subprocess.PIPE,
                                                  stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
         out, _ = await p.communicate(stdin)

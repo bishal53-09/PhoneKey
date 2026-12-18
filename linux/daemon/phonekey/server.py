@@ -1,7 +1,7 @@
 """phonekeyd: TLS endpoint for phones, Unix sockets for PAM (auth) and CLI (admin)."""
-import asyncio, hmac, json, logging, os, secrets, socket, ssl, struct, time
+import asyncio, hmac, json, logging, os, secrets, socket, ssl, struct, sys, time
 from dataclasses import dataclass, field
-from . import protocol as P
+from . import osinfo, protocol as P
 from .core import AuthManager
 from .store import Store
 
@@ -13,8 +13,8 @@ PAIR_TTL = 120
 
 @dataclass
 class Config:
-    state_dir: str = "/var/lib/phonekey"
-    run_dir: str = "/run/phonekey"
+    state_dir: str = osinfo.STATE_DIR
+    run_dir: str = osinfo.RUN_DIR
     bind: str = "0.0.0.0"
     port: int = 47821
     auth_peer_uids: tuple = (0,)     # who may request authentication (PAM runs as root)
@@ -23,13 +23,18 @@ class Config:
     advertise_host: str = ""         # address shown in QR; autodetected if empty
     allow_login: bool = False        # phone approval on the login screen (cannot unlock the keyring); lock-screen unlock is always allowed
     allow_phone_lock: bool = True    # a paired phone may lock this computer (needs no fingerprint: locking is safe)
-    lock_command: tuple = ("/usr/bin/loginctl", "lock-sessions")   # fixed argv, never built from phone data
+    # fixed argv, never built from phone data. Empty = this OS cannot lock from here (macOS: not supported yet).
+    lock_command: tuple = ("/usr/bin/loginctl", "lock-sessions") if osinfo.IS_LINUX else ()
     lock_poll_seconds: float = 2.0
-    bluetooth: bool = True           # also accept phones over Bluetooth (RFCOMM), if BlueZ is available
+    bluetooth: bool = osinfo.IS_LINUX           # also accept phones over Bluetooth (RFCOMM), if BlueZ is available
 
 
 def peer_uid(writer) -> int:
     s = writer.get_extra_info("socket")
+    if sys.platform == "darwin":
+        # struct xucred { u_int cr_version; uid_t cr_uid; short cr_ngroups; gid_t cr_groups[16]; }  (76 bytes)
+        SOL_LOCAL, LOCAL_PEERCRED = 0, 1
+        return struct.unpack_from("=II", s.getsockopt(SOL_LOCAL, LOCAL_PEERCRED, 76))[1]
     _pid, uid, _gid = struct.unpack("3i", s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
     return uid
 
@@ -75,7 +80,10 @@ class PhoneConn:
 
 
 async def probe_lock_state() -> str:
-    """Ask systemd-logind (read-only): is any graphical user session locked? GNOME sets LockedHint when the screen locks."""
+    """Ask systemd-logind (read-only): is any graphical user session locked? GNOME sets LockedHint when the screen locks.
+    Other OSes: "unsupported" (the phone then hides its lock button and status line)."""
+    if not osinfo.IS_LINUX:
+        return "unsupported"
     async def run(*argv):
         p = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
                                                  stderr=asyncio.subprocess.DEVNULL)
@@ -239,6 +247,8 @@ class Daemon:
     async def lock(self, device_id: str) -> dict:
         """Phone asked to lock the screen. Runs a FIXED command; nothing from the phone reaches it. Only an authenticated,
         enrolled device gets here (session proof), and it is rate limited like everything else."""
+        if not self.cfg.lock_command:
+            return dict(ok=False, reason="not supported on this computer")
         if not self.cfg.allow_phone_lock:
             self.store.audit("lock_refused", device=device_id, reason="disabled")
             return dict(ok=False, reason="disabled on the computer")
@@ -394,7 +404,7 @@ def detect_ip() -> str:
         s.close()
 
 
-def load_config(path="/etc/phonekey/config.json") -> Config:
+def load_config(path=osinfo.CONFIG_PATH) -> Config:
     cfg = Config()
     try:
         st = os.stat(path)

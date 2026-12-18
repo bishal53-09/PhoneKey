@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>dev.phonekey.phonekeyd</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/lib/phonekey/venv/bin/python</string>
+        <string>-I</string>
+        <string>/usr/local/lib/phonekey/phonekeyd</string>
+    </array>
+    <!-- Runs as an unprivileged dedicated user; only root (sudo/PAM, the CLI) can talk to its local sockets. -->
+    <key>UserName</key><string>_phonekey</string>
+    <key>GroupName</key><string>_phonekey</string>
+    <key>WorkingDirectory</key><string>/var/db/phonekey</string>
+    <key>Umask</key><integer>63</integer>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>
+    <key>ThrottleInterval</key><integer>5</integer>
+    <key>ProcessType</key><string>Background</string>
+    <key>StandardOutPath</key><string>/var/db/phonekey/daemon.log</string>
+    <key>StandardErrorPath</key><string>/var/db/phonekey/daemon.log</string>
+</dict>
+</plist>

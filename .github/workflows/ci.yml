@@ -27,3 +27,28 @@ jobs:
       - uses: actions/checkout@v4
       - name: Syntax check scripts
         run: for f in get.sh scripts/*.sh; do bash -n "$f" || exit 1; done
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Python environment
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet cryptography
+      - name: Build the PAM module (universal)
+        run: make build PYTHON=.venv/bin/python && lipo -info build/pam_phonekey.so
+      - name: Tests (protocol, daemon, CLI, pam-config)
+        run: make test PYTHON=.venv/bin/python
+      - name: Real OpenPAM tests (root needed, they write /etc/pam.d/phonekey-test)
+        run: sudo -E .venv/bin/python -I -W ignore -m unittest discover -s tests/integration -p 'test_pam.py'
+      - name: Installer end to end (launchd service, then uninstall --purge)
+        run: |
+          sudo PHONEKEY_PYTHON="$(command -v python3)" ./scripts/install-macos.sh
+          sudo /usr/local/bin/phonekey status
+          sudo /usr/local/bin/phonekey-pam enable sudo
+          cat /etc/pam.d/sudo_local
+          sudo /usr/local/bin/phonekey-pam status sudo
+          sudo /usr/local/bin/phonekey-pam disable sudo
+          test ! -e /etc/pam.d/sudo_local
+          sudo ./scripts/uninstall-macos.sh --purge
+          ! test -e /var/db/phonekey

@@ -21,13 +21,29 @@
 #include <unistd.h>
 #if defined(__has_include) && __has_include(<security/pam_modules.h>)
 #include <security/pam_modules.h>
+#if __has_include(<security/pam_appl.h>)
+#include <security/pam_appl.h>
+#endif
+#if __has_include(<security/pam_ext.h>)
 #include <security/pam_ext.h>
+#endif
 #else
 #include "pam_compat.h"
 #endif
-
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#define DEFAULT_SOCKET "/var/db/phonekey/run/auth.sock"
+#define SERVER_USER "_phonekey"
+#else
 #define DEFAULT_SOCKET "/run/phonekey/auth.sock"
+#define SERVER_USER "phonekey"
+#endif
 #define DEFAULT_TIMEOUT 35
+#ifdef MSG_NOSIGNAL
+#define PK_NOSIGNAL MSG_NOSIGNAL
+#else
+#define PK_NOSIGNAL 0          /* macOS: SO_NOSIGPIPE is set on the socket instead */
+#endif
 #define PK_EXPORT __attribute__((visibility("default")))
 
 static long now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000L + t.tv_nsec / 1000000L; }
@@ -45,7 +61,7 @@ static void info(pam_handle_t *h, const char *text) {
 
 static int write_all(int fd, const void *b, size_t n) {
     const char *p = b;
-    while (n) { ssize_t w = write(fd, p, n); if (w < 0) { if (errno == EINTR) continue; return -1; } p += w; n -= (size_t)w; }
+    while (n) { ssize_t w = send(fd, p, n, PK_NOSIGNAL);   /* never die of SIGPIPE inside sudo/login if the daemon vanishes */ if (w < 0) { if (errno == EINTR) continue; return -1; } p += w; n -= (size_t)w; }
     return 0;
 }
 
@@ -76,26 +92,49 @@ static int valid_name(const char *s) {
 
 /* Display-only context for the phone: this process's own command line (for sudo: "sudo apt update").
  * Written JSON-safe: only printable ASCII, no quotes/backslashes. The daemon sanitises again and signs it into the request. */
+static char safe_char(unsigned char c) { return (c < 0x20 || c > 0x7e || c == '"' || c == '\\') ? '?' : (char)c; }
+
+#ifdef __APPLE__
 static size_t cmdline_text(char *out, size_t cap) {
-    char raw[400]; size_t n = 0, o = 0;
-    int fd = open("/proc/self/cmdline", O_RDONLY | O_CLOEXEC);
-    if (fd >= 0) { ssize_t r = read(fd, raw, sizeof raw); n = r > 0 ? (size_t)r : 0; close(fd); }
-    for (size_t i = 0; i < n && o + 1 < cap; i++) {
-        unsigned char c = (unsigned char)raw[i];
-        if (c == 0) c = ' ';
-        out[o++] = (c < 0x20 || c > 0x7e || c == '"' || c == '\\') ? '?' : (char)c;
+    int mib[3] = { CTL_KERN, KERN_PROCARGS2, (int)getpid() };
+    char buf[8192]; size_t len = sizeof buf, o = 0;
+    out[0] = 0;
+    if (sysctl(mib, 3, buf, &len, NULL, 0) != 0 || len < sizeof(int)) return 0;
+    int argc; memcpy(&argc, buf, sizeof argc);
+    const char *p = buf + sizeof argc, *end = buf + len;
+    while (p < end && *p) p++;                       /* executable path */
+    while (p < end && !*p) p++;                      /* NUL padding */
+    for (int a = 0; a < argc && p < end && o + 1 < cap; a++) {
+        if (a) out[o++] = ' ';
+        while (p < end && *p && o + 1 < cap) out[o++] = safe_char((unsigned char)*p++);
+        while (p < end && *p) p++;                   /* rest of a truncated argument */
+        p++;
     }
     out[o] = 0;
     return o;
 }
+#else
+static size_t cmdline_text(char *out, size_t cap) {
+    char raw[400]; size_t n = 0, o = 0;
+    int fd = open("/proc/self/cmdline", O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) { ssize_t r = read(fd, raw, sizeof raw); n = r > 0 ? (size_t)r : 0; close(fd); }
+    for (size_t i = 0; i < n && o + 1 < cap; i++) out[o++] = raw[i] ? safe_char((unsigned char)raw[i]) : ' ';
+    out[o] = 0;
+    return o;
+}
+#endif
 
 /* Is `user` already logged in graphically? (then the gdm-password prompt is the lock screen, not the login screen) */
 static int has_gui_session(const char *user) {
+#ifdef __APPLE__
+    (void)user; return 0;      /* the daemon only uses this for the Linux gdm-password service */
+#else
     struct passwd *pw = getpwnam(user);
     if (!pw) return 0;
     char p[128];
     snprintf(p, sizeof p, "/run/user/%lu/gnome-session-leader-fifo", (unsigned long)pw->pw_uid);
     return access(p, F_OK) == 0;
+#endif
 }
 
 PK_EXPORT PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, const char **argv) {
@@ -108,8 +147,8 @@ PK_EXPORT PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int 
         else if (!strncmp(argv[i], "server_uid=", 11)) server_uid = atol(argv[i] + 11);
         else if (!strncmp(argv[i], "timeout=", 8)) { timeout = atoi(argv[i] + 8); if (timeout < 1 || timeout > 120) timeout = DEFAULT_TIMEOUT; }
     }
-    if (server_uid < 0) {                                   /* default: the dedicated 'phonekey' system user */
-        struct passwd *pw = getpwnam("phonekey");
+    if (server_uid < 0) {                                   /* default: the dedicated daemon system user */
+        struct passwd *pw = getpwnam(SERVER_USER);
         if (!pw) return PAM_AUTHINFO_UNAVAIL;
         server_uid = pw->pw_uid;
     }
@@ -117,15 +156,25 @@ PK_EXPORT PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int 
     if (pam_get_user(pamh, &user, NULL) != PAM_SUCCESS || !valid_name(user)) return PAM_IGNORE;
     if (pam_get_item(pamh, PAM_SERVICE, (const void **)&service) != PAM_SUCCESS || !valid_name(service)) return PAM_IGNORE;
 
-    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return PAM_AUTHINFO_UNAVAIL;
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+#ifdef SO_NOSIGPIPE
+    { int one = 1; setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one); }
+#endif
     struct sockaddr_un sa = { .sun_family = AF_UNIX };
     if (strlen(sockpath) >= sizeof sa.sun_path) { close(fd); return PAM_AUTHINFO_UNAVAIL; }
     strcpy(sa.sun_path, sockpath);
     if (connect(fd, (struct sockaddr *)&sa, sizeof sa) < 0) { close(fd); return PAM_AUTHINFO_UNAVAIL; }   /* daemon down -> password */
 
-    struct ucred cr; socklen_t cl = sizeof cr;                /* never talk to a socket not served by the real daemon */
+    /* never talk to a socket not served by the real daemon */
+#ifdef __APPLE__
+    uid_t peer_euid; gid_t peer_egid;
+    if (getpeereid(fd, &peer_euid, &peer_egid) < 0 || (long)peer_euid != server_uid) { close(fd); return PAM_AUTHINFO_UNAVAIL; }
+#else
+    struct ucred cr; socklen_t cl = sizeof cr;
     if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cr, &cl) < 0 || (long)cr.uid != server_uid) { close(fd); return PAM_AUTHINFO_UNAVAIL; }
+#endif
 
     char detail[400], body[768];
     cmdline_text(detail, sizeof detail);

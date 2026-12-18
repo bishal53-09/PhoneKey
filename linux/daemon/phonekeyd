@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
 import os, sys
-sys.path.insert(0, os.environ.get("PHONEKEY_LIB", "/usr/lib/phonekey"))
+sys.path.insert(0, os.environ.get("PHONEKEY_LIB", "/usr/local/lib/phonekey" if sys.platform == "darwin" else "/usr/lib/phonekey"))
 from phonekey.server import main
 main()

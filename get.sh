@@ -14,7 +14,10 @@ DEST="${PHONEKEY_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/phonekey}"
 die() { echo "phonekey: $*" >&2; exit 1; }
 
 [ "$(id -u)" -ne 0 ] || die "run as your normal user, not root (the setup uses sudo only where needed)."
-command -v git >/dev/null || die "git is required:  sudo apt install git   (then run this again)"
+if ! command -v git >/dev/null; then
+    if [ "$(uname -s)" = Darwin ]; then die "git is required. Install the Xcode command line tools:  xcode-select --install   (then run this again)"
+    else die "git is required:  sudo apt install git   (then run this again)"; fi
+fi
 
 if [ -d "$DEST/.git" ]; then
     echo "Updating $DEST ($REF)..."
