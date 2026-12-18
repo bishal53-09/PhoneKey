@@ -34,5 +34,5 @@ echo "Starting the guided setup (it asks before every system change; Ctrl+C stop
 echo
 # When piped from curl, stdin is the script itself: give the interactive setup the real terminal.
 if [ -t 0 ]; then exec "$DEST/scripts/setup.sh" "$@"
-elif [ -r /dev/tty ]; then exec "$DEST/scripts/setup.sh" "$@" < /dev/tty
+elif ( : < /dev/tty ) 2>/dev/null; then exec "$DEST/scripts/setup.sh" "$@" < /dev/tty
 else die "no terminal available. Run it yourself:  $DEST/scripts/setup.sh"; fi
