@@ -52,3 +52,18 @@ jobs:
           test ! -e /etc/pam.d/sudo_local
           sudo ./scripts/uninstall-macos.sh --purge
           ! test -e /var/db/phonekey
+      - name: "Probe: does the system sudo load and run the module? (informational)"
+        continue-on-error: true
+        timeout-minutes: 4
+        run: |
+          sudo PHONEKEY_PYTHON="$(command -v python3)" ./scripts/install-macos.sh > /dev/null
+          sudo /usr/local/bin/phonekey-pam enable sudo
+          # The runner's sudo is NOPASSWD, so PAM auth never runs. Temporarily take that away (restored by the trap) so it does.
+          sudo sh -c '
+            mkdir /tmp/sudoers-bak; mv /etc/sudoers.d/* /tmp/sudoers-bak/ 2>/dev/null
+            trap "mv /tmp/sudoers-bak/* /etc/sudoers.d/ 2>/dev/null" EXIT
+            su runner -c "sudo -k; echo wrong-password | sudo -S -p \"\" true" ; echo "sudo exit status: $?"
+            /usr/local/bin/phonekey logs -n 8
+          ' 2>&1 | tee /tmp/probe.txt
+          grep -q "auth_unavailable" /tmp/probe.txt && echo "RESULT: the system sudo loaded pam_phonekey.so and asked the daemon" || { echo "RESULT: no sign the module ran"; exit 1; }
+          sudo ./scripts/uninstall-macos.sh --purge
