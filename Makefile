@@ -5,9 +5,24 @@ CC ?= gcc
 BUILD := build
 CFLAGS ?= -std=gnu11 -O2 -Wall -Wextra -Werror -fPIC -fstack-protector-strong -D_FORTIFY_SOURCE=2
 LDFLAGS ?= -Wl,-z,relro,-z,now
-ANDROID_HOME ?= $(HOME)/Android/Sdk
+UNAME := $(shell uname -s)
+ifeq ($(UNAME),Darwin)
+ANDROID_HOME ?= $(HOME)/Library/Android/sdk
 # Gradle 8.13 does not run on JDK 25; use 17 (or 21).
+JAVA_HOME_ANDROID ?= $(shell /usr/libexec/java_home -v 17 2>/dev/null || /usr/libexec/java_home -v 21 2>/dev/null)
+LDFLAGS :=
+PAM_LINK = -dynamiclib -arch arm64 -arch arm64e -arch x86_64 -o $(BUILD)/pam_phonekey.so linux/pam/pam_phonekey.c -lpam
+INSTALL_SCRIPT = ./scripts/install-macos.sh
+UNINSTALL_SCRIPT = ./scripts/uninstall-macos.sh
+PKG_HINT = brew install python qrencode (and Xcode command line tools: xcode-select --install); then: python3 -m venv .venv && .venv/bin/pip install cryptography; make PYTHON=.venv/bin/python ...
+else
+ANDROID_HOME ?= $(HOME)/Android/Sdk
 JAVA_HOME_ANDROID ?= $(firstword $(wildcard /usr/lib/jvm/java-17-openjdk-amd64 /usr/lib/jvm/java-21-openjdk-amd64))
+PAM_LINK = -shared -o $(BUILD)/pam_phonekey.so linux/pam/pam_phonekey.c -l:libpam.so.0
+INSTALL_SCRIPT = ./scripts/install.sh
+UNINSTALL_SCRIPT = ./scripts/uninstall.sh
+PKG_HINT = sudo apt install python3-cryptography build-essential qrencode
+endif
 
 .PHONY: setup help check-deps build test test-protocol test-integration install uninstall purge \
         pam-sudo pam-sudo-off pam-polkit pam-polkit-off pam-gdm pam-gdm-off pam-off status pair devices logs dev apk apk-install android-test clean
@@ -19,14 +34,14 @@ help:  ## show this help
 	@grep -E '^[a-zA-Z_-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-18s %s\n", $$1, $$2}'
 
 check-deps:  ## verify build/run prerequisites
-	@$(PYTHON) -c "import cryptography" 2>/dev/null || { echo "MISSING: sudo apt install python3-cryptography"; exit 1; }
-	@command -v $(CC) >/dev/null || { echo "MISSING: sudo apt install build-essential"; exit 1; }
-	@command -v qrencode >/dev/null || echo "note: 'sudo apt install qrencode' shows the pairing QR in the terminal"
+	@$(PYTHON) -c "import cryptography" 2>/dev/null || { echo "MISSING python 'cryptography' for $(PYTHON). Try: $(PKG_HINT)"; exit 1; }
+	@command -v $(CC) >/dev/null || { echo "MISSING a C compiler. Try: $(PKG_HINT)"; exit 1; }
+	@command -v qrencode >/dev/null || echo "note: install 'qrencode' to show the pairing QR in the terminal"
 	@echo "dependencies OK"
 
 build: check-deps  ## compile the PAM module -> build/pam_phonekey.so
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LDFLAGS) -shared -o $(BUILD)/pam_phonekey.so linux/pam/pam_phonekey.c -l:libpam.so.0
+	$(CC) $(CFLAGS) $(LDFLAGS) $(PAM_LINK)
 	@echo "built $(BUILD)/pam_phonekey.so"
 
 test: test-protocol test-integration  ## run all Linux-side tests (no root, no phone needed)
@@ -38,13 +53,13 @@ test-integration:  ## daemon + simulated phone + real libpam tests
 	$(PYTHON) -I -W ignore -m unittest discover -s tests/integration -p 'test_*.py'
 
 install: build  ## install daemon, CLI, PAM module, systemd unit (root; does NOT change PAM config)
-	sudo ./scripts/install.sh
+	sudo $(INSTALL_SCRIPT)
 
 uninstall:  ## remove PhoneKey (keeps paired devices)
-	sudo ./scripts/uninstall.sh
+	sudo $(UNINSTALL_SCRIPT)
 
 purge:  ## remove PhoneKey and all its data
-	sudo ./scripts/uninstall.sh --purge
+	sudo $(UNINSTALL_SCRIPT) --purge
 
 pam-sudo:  ## enable phone approval for sudo (keep a root shell open!)
 	sudo phonekey-pam enable sudo
@@ -68,7 +83,7 @@ pam-off:  ## RECOVERY: remove PhoneKey from every PAM service
 	sudo phonekey-pam disable-all
 
 status:  ## daemon + PAM status
-	@systemctl is-active phonekeyd || true
+	@if command -v systemctl >/dev/null; then systemctl is-active phonekeyd || true; else sudo launchctl print system/dev.phonekey.phonekeyd 2>/dev/null | grep -E 'state|pid' | head -2 || true; fi
 	@sudo phonekey status
 	@for s in sudo polkit-1 gdm-password; do phonekey-pam status $$s 2>/dev/null || true; done
 

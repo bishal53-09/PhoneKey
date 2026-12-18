@@ -18,7 +18,7 @@ class DaemonCase(unittest.IsolatedAsyncioTestCase):
         return self._callMaybeAsync(guarded)
 
     async def asyncSetUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="pk-test-")
+        self.tmp = tempfile.mkdtemp(prefix="pk-test-", dir="/tmp")   # short path: unix socket paths are limited to ~104 bytes on macOS
         uid = os.getuid()
         self.cfg = Config(state_dir=self.tmp + "/state", run_dir=self.tmp + "/run", bind="127.0.0.1", port=0, advertise_host="127.0.0.1", bluetooth=False,
                           auth_peer_uids=(uid,), admin_peer_uids=(uid,), challenge_ttl=self.ttl, allow_login=getattr(self, "allow_login", False))

@@ -108,13 +108,14 @@ private fun ComputersScreen(app: PhoneKeyApp, onPair: () -> Unit, onOpen: (Strin
                         Text(h.name, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                         Text(when (st) { is Conn.Online -> "● Connected via ${st.via}"; is Conn.Connecting -> "Connecting…"; is Conn.Failed -> "Offline: ${st.reason}"; else -> "Offline" })
                         Text(h.address + if (h.hardwareBacked) "  · hardware-backed key" else "  · SOFTWARE key", style = MaterialTheme.typography.bodySmall)
-                        if (st is Conn.Online) when (screens[h.hostId]) {
+                        val canLock = screens[h.hostId] != "unsupported"   // e.g. macOS computers cannot be locked from here
+                        if (st is Conn.Online && canLock) when (screens[h.hostId]) {
                             "locked" -> Text("🔒 Screen locked", fontWeight = FontWeight.SemiBold)
                             "unlocked" -> Text("🔓 Screen unlocked", fontWeight = FontWeight.SemiBold)
                             "none" -> Text("Login screen (nobody logged in)")
                             else -> Text("Screen state unknown")
                         }
-                        if (st is Conn.Online) Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        if (st is Conn.Online && canLock) Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                             Button({ app.hub.lock(h.hostId) }, enabled = locks[h.hostId] != "Locking…" && screens[h.hostId] != "locked") { Text("Lock this computer") }
                             locks[h.hostId]?.let { Text("  $it", color = if (it.startsWith("Could") || it.startsWith("No ")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface) }
                         }

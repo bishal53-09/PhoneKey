@@ -1,4 +1,5 @@
-import asyncio, os, sys, time, unittest
+import asyncio, os, shutil, sys, time, unittest
+TRUE, FALSE = shutil.which("true"), shutil.which("false")   # /bin/true does not exist on macOS
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "common"))
 from harness import DaemonCase, P, SimPhone, Config, Daemon
 
@@ -260,25 +261,30 @@ class PhoneLockTests(DaemonCase):
         self.assertTrue(r["ok"]); self.assertEqual(open(marker).read().strip(), "0")
         self.assertIn("lock_requested", self.events())
 
+    async def test_unsupported_os_reports_it_and_runs_nothing(self):
+        self.d.cfg.lock_command = ()            # what a macOS daemon has
+        r = await self._lock(await self.paired_online())
+        self.assertFalse(r["ok"]); self.assertIn("not supported", r["reason"])
+
     async def test_lock_failure_is_reported_not_hidden(self):
-        self.d.cfg.lock_command = ("/bin/false",)
+        self.d.cfg.lock_command = (FALSE,)
         r = await self._lock(await self.paired_online())
         self.assertFalse(r["ok"])
 
     async def test_lock_disabled_by_admin(self):
-        self.d.cfg.allow_phone_lock = False; self.d.cfg.lock_command = ("/bin/true",)
+        self.d.cfg.allow_phone_lock = False; self.d.cfg.lock_command = (TRUE,)
         r = await self._lock(await self.paired_online())
         self.assertFalse(r["ok"]); self.assertIn("lock_refused", self.events())
 
     async def test_lock_is_rate_limited(self):
-        self.d.cfg.lock_command = ("/bin/true",)
+        self.d.cfg.lock_command = (TRUE,)
         ph = await self.paired_online()
         res = [await self._lock(ph, i) for i in range(1, 13)]
         self.assertTrue(res[0]["ok"]); self.assertFalse(res[-1]["ok"])
 
     async def test_phone_cannot_inject_a_command(self):
         marker = os.path.join(self.tmp, "pwned")
-        self.d.cfg.lock_command = ("/bin/true",)
+        self.d.cfg.lock_command = (TRUE,)
         ph = await self.paired_online()
         ph.writer.write(P.dumps(dict(v=1, type="lock", cmd="touch " + marker, argv=["touch", marker]))); await ph.writer.drain()
         await asyncio.sleep(0.3)
@@ -318,7 +324,7 @@ class LockStateTests(DaemonCase):
 
     async def test_real_probe_returns_a_known_value(self):
         from phonekey.server import probe_lock_state
-        self.assertIn(await probe_lock_state(), ("locked", "unlocked", "none", "unknown"))
+        self.assertIn(await probe_lock_state(), ("locked", "unlocked", "none", "unknown", "unsupported"))
 
 
 if __name__ == "__main__": unittest.main()

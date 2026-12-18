@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PhoneKey guided setup for Ubuntu. Run as your normal user (it uses sudo only for system steps):
+# PhoneKey guided setup for Ubuntu and macOS (detected automatically). Run as your normal user (it uses sudo only for system steps):
 #     ./scripts/setup.sh                 full setup
 #     ./scripts/setup.sh --only phone    run just some steps: deps,build,apk,phone,daemon,firewall,pair,test,bt,sudo
 #     ./scripts/setup.sh --apk FILE      use a prebuilt APK instead of building one
@@ -8,6 +8,7 @@
 set -u
 cd "$(dirname "$0")/.."
 ROOT="$PWD"; PKG=dev.phonekey.app; PORT=47821
+OS="$(uname -s)"
 YES=0; ONLY=""; APK_ARG=""; SERIAL=""
 while [ $# -gt 0 ]; do case "$1" in
     --yes|-y) YES=1;; --only) ONLY="$2"; shift;; --apk) APK_ARG="$2"; shift;;
@@ -24,45 +25,80 @@ ask()  { # ask "question" [default y|n]
     read -r -p "$1 [$( [ "$d" = y ] && echo Y/n || echo y/N )] " a; a="${a:-$d}"; [[ "$a" =~ ^[Yy] ]]; }
 pause() { read -r -p "${1:-Press Enter to continue...}" _; }
 # pk: run the phonekey CLI (as root). PHONEKEY_CMD overrides it for development/testing.
-pk() { if [ -n "${PHONEKEY_CMD:-}" ]; then PYTHONUNBUFFERED=1 $PHONEKEY_CMD "$@"; else sudo env PYTHONUNBUFFERED=1 phonekey "$@"; fi; }
+pk() { if [ -n "${PHONEKEY_CMD:-}" ]; then PYTHONUNBUFFERED=1 $PHONEKEY_CMD "$@"; else sudo env PYTHONUNBUFFERED=1 "${PKBIN:-phonekey}" "$@"; fi; }
 need_sudo() { sudo -v || { bad "sudo is required for this step"; exit 1; }; }
 
 [ "$(id -u)" -ne 0 ] || { bad "Run as your normal user, not root (adb and the app build must not run as root)."; exit 1; }
-[ -f /etc/os-release ] && . /etc/os-release
-echo "${B}PhoneKey setup${N} — ${PRETTY_NAME:-unknown OS}"
-[ "${ID:-}" = ubuntu ] || warn "Only Ubuntu is tested; continuing anyway."
-command -v systemctl >/dev/null || { bad "systemd is required"; exit 1; }
+if [ "$OS" = Darwin ]; then
+    echo "${B}PhoneKey setup${N} — macOS $(sw_vers -productVersion 2>/dev/null) ($(uname -m))"
+    warn "macOS support is new: phone approval for sudo over Wi-Fi. No Bluetooth link and no lock/unlock features yet."
+    PKBIN=/usr/local/bin/phonekey; ADB_HINT="brew install --cask android-platform-tools"
+else
+    [ -f /etc/os-release ] && . /etc/os-release
+    echo "${B}PhoneKey setup${N} — ${PRETTY_NAME:-unknown OS}"
+    [ "${ID:-}" = ubuntu ] || warn "Only Ubuntu is tested; continuing anyway."
+    command -v systemctl >/dev/null || { bad "systemd is required"; exit 1; }
+    ADB_HINT="sudo apt install android-tools-adb"
+fi
+sha_check() { if command -v sha256sum >/dev/null; then sha256sum -c --quiet "$1"; else shasum -a 256 -c --quiet "$1"; fi; }
 
 # ---------------------------------------------------------------- deps
 if want deps; then
     step "1/10 System packages"
-    declare -A PKGS=( [python3]=python3 [gcc]=build-essential [make]=make [qrencode]=qrencode [adb]=android-tools-adb )
-    miss=()
-    have() { command -v "$1" >/dev/null && return 0; [ "$1" = adb ] && [ -x "$HOME/Android/Sdk/platform-tools/adb" ]; }
-    for c in "${!PKGS[@]}"; do have "$c" || miss+=("${PKGS[$c]}"); done
-    python3 -c "import cryptography" 2>/dev/null || miss+=(python3-cryptography)
-    python3 -c "import dbus, gi" 2>/dev/null || miss+=(python3-dbus python3-gi)
-    command -v bluetoothctl >/dev/null || miss+=(bluez)
-    # de-duplicate
-    miss=($(printf '%s\n' "${miss[@]}" | sort -u))
-    if [ ${#miss[@]} -gt 0 ]; then
-        warn "Missing packages: ${miss[*]}"
-        if ask "Install them with apt now?"; then need_sudo; sudo apt-get update -qq && sudo apt-get install -y "${miss[@]}" || { bad "apt failed"; exit 1; }
-        else warn "Skipping; later steps may fail."; fi
-    else ok "all required packages present"; fi
+    if [ "$OS" = Darwin ]; then
+        if ! xcode-select -p >/dev/null 2>&1; then
+            warn "The Xcode command line tools (C compiler, git, make) are missing."
+            if ask "Start their installation now? (a system dialog opens)"; then xcode-select --install 2>/dev/null; pause "Press Enter when the installation has finished..."; fi
+        else ok "Xcode command line tools present"; fi
+        if ! command -v brew >/dev/null; then warn "Homebrew is not installed (https://brew.sh). It is used for qrencode, adb and a recent Python; you can install those another way."; fi
+        pyok() { [ -x "$1" ] && "$1" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; }
+        PYBIN=""; for p in "${PHONEKEY_PYTHON:-}" /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do [ -n "$p" ] && pyok "$p" && PYBIN="$p" && break; done
+        if [ -z "$PYBIN" ]; then
+            warn "Python 3.10 or newer is required."
+            if command -v brew >/dev/null && ask "Install it with Homebrew (brew install python)?"; then brew install python; for p in /opt/homebrew/bin/python3 /usr/local/bin/python3; do pyok "$p" && PYBIN="$p" && break; done; fi
+            [ -n "$PYBIN" ] || { bad "Python 3.10+ not found. Install it (brew install python) and re-run."; exit 1; }
+        fi
+        ok "Python: $PYBIN"
+        if [ ! -x "$ROOT/.venv/bin/python" ] || ! "$ROOT/.venv/bin/python" -c "import cryptography" 2>/dev/null; then
+            echo "   Creating a project-local Python environment (.venv) for the build and tests..."
+            "$PYBIN" -m venv "$ROOT/.venv" && "$ROOT/.venv/bin/pip" install --quiet --disable-pip-version-check "cryptography>=41" || { bad "could not set up .venv"; exit 1; }
+        fi
+        export PYTHON="$ROOT/.venv/bin/python"; export PHONEKEY_PYTHON="$PYBIN"; ok "build/test environment ready (.venv)"
+        for pair in qrencode:qrencode "adb:--cask android-platform-tools"; do
+            c="${pair%%:*}"; f="${pair#*:}"
+            if command -v "$c" >/dev/null || { [ "$c" = adb ] && { [ -x "$HOME/Library/Android/sdk/platform-tools/adb" ] || [ -x /opt/homebrew/bin/adb ] || [ -x /usr/local/bin/adb ]; }; }; then :
+            elif command -v brew >/dev/null && ask "Install $c with Homebrew (brew install $f)?"; then brew install $f || warn "brew install $f failed"
+            else warn "$c is missing (QR codes in the terminal / USB phone setup need it; optional)"; fi
+        done
+    else
+        declare -A PKGS=( [python3]=python3 [gcc]=build-essential [make]=make [qrencode]=qrencode [adb]=android-tools-adb )
+        miss=()
+        have() { command -v "$1" >/dev/null && return 0; [ "$1" = adb ] && [ -x "$HOME/Android/Sdk/platform-tools/adb" ]; }
+        for c in "${!PKGS[@]}"; do have "$c" || miss+=("${PKGS[$c]}"); done
+        python3 -c "import cryptography" 2>/dev/null || miss+=(python3-cryptography)
+        python3 -c "import dbus, gi" 2>/dev/null || miss+=(python3-dbus python3-gi)
+        command -v bluetoothctl >/dev/null || miss+=(bluez)
+        # de-duplicate
+        miss=($(printf '%s\n' "${miss[@]}" | sort -u))
+        if [ ${#miss[@]} -gt 0 ]; then
+            warn "Missing packages: ${miss[*]}"
+            if ask "Install them with apt now?"; then need_sudo; sudo apt-get update -qq && sudo apt-get install -y "${miss[@]}" || { bad "apt failed"; exit 1; }
+            else warn "Skipping; later steps may fail."; fi
+        else ok "all required packages present"; fi
+    fi
 fi
 
 # ---------------------------------------------------------------- tests + build
 if want build; then
     step "2/10 Build the PAM module and run the test-suite"
     make build >/dev/null 2>&1 && ok "built build/pam_phonekey.so" || { make build; bad "build failed"; exit 1; }
-    if ask "Run the 58 automated tests (about 30 s, changes nothing)?" y; then
+    if ask "Run the automated tests (about 30 s, changes nothing)?" y; then
         make test 2>&1 | grep -E "^Ran|^OK|FAIL|ERROR" | sed 's/^/   /'
     fi
 fi
 
 # ---------------------------------------------------------------- apk
-find_adb() { ADB="$(command -v adb || true)"; [ -n "$ADB" ] || { [ -x "$HOME/Android/Sdk/platform-tools/adb" ] && ADB="$HOME/Android/Sdk/platform-tools/adb"; }; }
+find_adb() { ADB="$(command -v adb || true)"; [ -n "$ADB" ] || { for c in "$HOME/Android/Sdk/platform-tools/adb" "$HOME/Library/Android/sdk/platform-tools/adb" /opt/homebrew/bin/adb /usr/local/bin/adb; do [ -x "$c" ] && ADB="$c" && break; done; }; }
 APK="$ROOT/android/app/build/outputs/apk/debug/app-debug.apk"
 if want apk; then
     step "3/10 Android app package"
@@ -73,14 +109,15 @@ if want apk; then
         if [ $stale = 0 ]; then ok "APK is up to date"
         else
             J=""; for j in /usr/lib/jvm/java-17-openjdk-amd64 /usr/lib/jvm/java-21-openjdk-amd64; do [ -x "$j/bin/javac" ] && J="$j" && break; done
-            SDK="${ANDROID_HOME:-$HOME/Android/Sdk}"
+            if [ -z "$J" ] && [ "$OS" = Darwin ]; then J="$(/usr/libexec/java_home -v 17 2>/dev/null || /usr/libexec/java_home -v 21 2>/dev/null || true)"; fi
+            SDK="${ANDROID_HOME:-$HOME/Android/Sdk}"; [ "$OS" = Darwin ] && SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
             if [ -z "$J" ] || [ ! -d "$SDK/platforms" ]; then
                 # No Android build tools here (the normal case for someone who just ran the curl installer): use the published APK.
                 REL="${PHONEKEY_RELEASE_URL:-https://github.com/bishal53-09/PhoneKey/releases/latest/download}"
                 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/phonekey"; mkdir -p "$CACHE"
                 echo "No Android build tools found; downloading the prebuilt app from the latest release..."
                 if curl -fsSL -o "$CACHE/phonekey.apk" "$REL/phonekey.apk" && curl -fsSL -o "$CACHE/phonekey.apk.sha256" "$REL/phonekey.apk.sha256" &&
-                   (cd "$CACHE" && sha256sum -c --quiet phonekey.apk.sha256); then
+                   (cd "$CACHE" && sha_check phonekey.apk.sha256); then
                     APK="$CACHE/phonekey.apk"; ok "downloaded and checksum-verified $APK"
                 else
                     rm -f "$CACHE/phonekey.apk" "$CACHE/phonekey.apk.sha256"
@@ -124,13 +161,13 @@ MSG
 }
 wait_for_phone() {   # sets SERIAL
     find_adb
-    if [ -z "$ADB" ]; then bad "adb not found. Run: sudo apt install android-tools-adb"; return 1; fi
+    if [ -z "$ADB" ]; then bad "adb not found. Run: $ADB_HINT"; return 1; fi
     "$ADB" start-server >/dev/null 2>&1
     local tries=0
     while :; do
-        mapfile -t L < <(adb_state)
+        L=(); while IFS= read -r line; do [ -n "$line" ] && L+=("$line"); done < <(adb_state)
         local ready=() unauth=() off=() noperm=()
-        for l in "${L[@]}"; do case "$l" in *" device") ready+=("${l%% *}");; *unauthorized) unauth+=("${l%% *}");; *offline) off+=("${l%% *}");; *"no permissions"*) noperm+=("${l%% *}");; esac; done
+        for l in ${L[@]+"${L[@]}"}; do case "$l" in *" device") ready+=("${l%% *}");; *unauthorized) unauth+=("${l%% *}");; *offline) off+=("${l%% *}");; *"no permissions"*) noperm+=("${l%% *}");; esac; done
         if [ ${#ready[@]} -eq 1 ]; then SERIAL="${ready[0]}"; return 0
         elif [ ${#ready[@]} -gt 1 ]; then
             echo "Several devices connected:"; local i=1; for s in "${ready[@]}"; do echo "  $i) $s  $("$ADB" -s "$s" shell getprop ro.product.model 2>/dev/null)"; i=$((i+1)); done
@@ -195,9 +232,15 @@ fi
 
 # ---------------------------------------------------------------- daemon
 if want daemon; then
-    step "5/10 Install the PhoneKey daemon (Wi-Fi + Bluetooth)"
+    step "5/10 Install the PhoneKey daemon ($([ "$OS" = Darwin ] && echo Wi-Fi || echo "Wi-Fi + Bluetooth"))"
     [ -f build/pam_phonekey.so ] || make build >/dev/null
     need_sudo
+    if [ "$OS" = Darwin ]; then
+        sudo env PHONEKEY_PYTHON="${PHONEKEY_PYTHON:-}" ./scripts/install-macos.sh 2>&1 | sed 's/^/   /' | grep -vE "^   (Next|  [0-9]\.|  Undo|PhoneKey installed|$)" || true
+        if [ -S /var/db/phonekey/run/admin.sock ] || sudo test -S /var/db/phonekey/run/admin.sock; then ok "phonekeyd is running (launchd: dev.phonekey.phonekeyd)"
+        else bad "phonekeyd is not running: sudo tail -30 /var/db/phonekey/daemon.log"; exit 1; fi
+        pk status 2>&1 | sed 's/^/   /'
+    else
     if ! systemctl is-active --quiet bluetooth; then warn "bluetooth service is not running"; ask "Enable and start it?" && sudo systemctl enable --now bluetooth; fi
     rfkill list bluetooth 2>/dev/null | grep -q "Soft blocked: yes" && { warn "Bluetooth is soft-blocked"; sudo rfkill unblock bluetooth && ok "unblocked"; }
     bluetoothctl show 2>/dev/null | grep -q "Powered: yes" || { warn "Bluetooth adapter is off; powering on"; bluetoothctl power on >/dev/null 2>&1 || sudo bluetoothctl power on >/dev/null 2>&1; }
@@ -206,12 +249,16 @@ if want daemon; then
     if systemctl is-active --quiet phonekeyd; then ok "phonekeyd is running"; else bad "phonekeyd is not running: journalctl -u phonekeyd -e"; exit 1; fi
     pk status 2>&1 | sed 's/^/   /'
     pk status 2>&1 | grep -q "bluetooth:   unavailable" && warn "Bluetooth transport unavailable (Wi-Fi still works): journalctl -u phonekeyd | grep bluetooth"
+    fi
 fi
 
 # ---------------------------------------------------------------- firewall
 if want firewall; then
     step "6/10 Firewall (Wi-Fi path; Bluetooth needs no firewall rule)"
-    if command -v ufw >/dev/null && systemctl is-active --quiet ufw; then
+    if [ "$OS" = Darwin ]; then
+        ok "macOS: the installer already allowed the daemon through the application firewall (if it is on)"
+        echo "   If pairing times out: System Settings → Network → Firewall → Options, and allow incoming connections for Python."
+    elif command -v ufw >/dev/null && systemctl is-active --quiet ufw; then
         if sudo ufw status 2>/dev/null | grep -q "$PORT"; then ok "ufw already allows port $PORT"
         else
             net="$(ip -4 route show default | awk '{print $5; exit}' | xargs -I{} ip -4 -o addr show dev {} | awk '{print $4; exit}' | python3 -c 'import sys,ipaddress;print(ipaddress.ip_interface(sys.stdin.read().strip()).network)' 2>/dev/null)"
@@ -225,7 +272,7 @@ fi
 quiet_phone() {   # sets SERIAL if exactly one authorised phone with PhoneKey installed is connected; silent otherwise
     find_adb; [ -n "${ADB:-}" ] || return 1
     [ -n "$SERIAL" ] && return 0
-    local l; mapfile -t l < <("$ADB" devices 2>/dev/null | awk 'NR>1 && $2=="device"{print $1}')
+    local l=() line; while IFS= read -r line; do [ -n "$line" ] && l+=("$line"); done < <("$ADB" devices 2>/dev/null | awk 'NR>1 && $2=="device"{print $1}')
     [ ${#l[@]} -eq 1 ] || return 1
     "$ADB" -s "${l[0]}" shell pm list packages "$PKG" 2>/dev/null | grep -q "$PKG" || return 1
     SERIAL="${l[0]}"
@@ -269,7 +316,8 @@ fi
 # ---------------------------------------------------------------- bluetooth check
 if want bt; then
     step "9/10 Bluetooth check (works without shared Wi-Fi)"
-    if ! quiet_phone; then warn "No USB-connected phone with the app; skipping the automatic check. Manual check: turn the phone's Wi-Fi off, wait a minute, run 'sudo phonekey devices' (should say online/bluetooth), then 'sudo phonekey test'."
+    if [ "$OS" = Darwin ]; then warn "Skipped: the Bluetooth link is Linux-only for now; on macOS the phone and Mac need the same Wi-Fi network."
+    elif ! quiet_phone; then warn "No USB-connected phone with the app; skipping the automatic check. Manual check: turn the phone's Wi-Fi off, wait a minute, run 'sudo phonekey devices' (should say online/bluetooth), then 'sudo phonekey test'."
     elif ask "Briefly turn the phone's Wi-Fi off (it is turned back on afterwards) to confirm approvals work over Bluetooth alone?"; then
         restore_wifi() { "$ADB" -s "$SERIAL" shell svc wifi enable >/dev/null 2>&1; }
         trap 'restore_wifi; exit 130' INT TERM
@@ -293,16 +341,23 @@ fi
 if want sudo; then
     step "10/10 Use the phone for sudo and for graphical \"Authentication Required\" dialogs"
     pam_on() { sudo phonekey-pam status "$1" 2>/dev/null | grep -q ENABLED; }
-    todo=""; pam_on sudo || todo="sudo"; pam_on polkit-1 || todo="$todo polkit-1"
+    todo=""; pam_on sudo || todo="sudo"
+    [ "$OS" = Darwin ] || { pam_on polkit-1 || todo="$todo polkit-1"; }
     if [ -z "${todo// /}" ]; then ok "sudo and the graphical prompts already use PhoneKey"
     else
-        cat <<MSG
+        if [ "$OS" = Darwin ]; then cat <<MSG
+   This adds ONE line (auth sufficient pam_phonekey.so) to /etc/pam.d/sudo_local (Apple's drop-in for sudo; it survives macOS updates).
+   Your password and Touch ID keep working: if the phone denies, is off, or does not answer within ~35 s, sudo asks as usual.
+   Recovery at any time:  sudo phonekey-pam disable-all
+MSG
+        else cat <<MSG
    This adds ONE line (auth sufficient pam_phonekey.so) to each of these PAM services, after backing the file up:
      sudo      - terminal sudo
      polkit-1  - the GNOME "Authentication Required" dialogs (Software updates, Settings, mounting disks, pkexec...)
    Your password keeps working everywhere: if the phone denies, is off, or does not answer within ~35 s, the normal password prompt follows.
    Recovery at any time:  sudo phonekey-pam disable-all
 MSG
+        fi
         if ask "Enable it now?" n; then
             warn "Safety: open a second terminal and run 'sudo -s' there. Keep that root shell open until you have tested."
             pause "Press Enter once that root shell is open..."
@@ -316,7 +371,8 @@ MSG
                 else warn "pkexec not found; test by opening any dialog that asks for your password."; fi;; esac
         else warn "Not enabled. Later:  make pam-sudo   make pam-polkit"; fi
     fi
-    if ! pam_on gdm-password; then
+    if [ "$OS" = Darwin ]; then :
+    elif ! pam_on gdm-password; then
         echo
         echo "   Optional: unlock the GNOME LOCK SCREEN with the phone (service gdm-password)."
         echo "   The login screen after boot keeps asking for your password (a phone login could not unlock your keyring)."
@@ -324,6 +380,7 @@ MSG
             sudo phonekey-pam enable gdm-password && ok "enabled. Test: lock the screen (Super+L), then wake it; approve on the phone."
         fi
     else ok "lock-screen unlock already enabled"; fi
-    echo; ok "Setup complete.  Try:  sudo -k; sudo apt update   → the fingerprint prompt appears on the phone."
-    echo "   Optional graphical login: make pam-gdm (untested). Status: make status. Undo everything: make pam-off && make uninstall"
+    echo; ok "Setup complete.  Try:  sudo -k; sudo true   → the fingerprint prompt appears on the phone."
+    if [ "$OS" = Darwin ]; then echo "   Status: make status. Undo everything: make pam-off && make uninstall"
+    else echo "   Optional graphical login: make pam-gdm (untested). Status: make status. Undo everything: make pam-off && make uninstall"; fi
 fi

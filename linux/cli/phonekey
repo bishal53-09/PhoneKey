@@ -2,8 +2,9 @@
 """phonekey: manage the PhoneKey daemon. Needs root (sudo phonekey ...)."""
 import argparse, getpass, json, os, shutil, socket, struct, subprocess, sys, time
 
-sys.path.insert(0, os.environ.get("PHONEKEY_LIB", "/usr/lib/phonekey"))
-RUN_DIR = os.environ.get("PHONEKEY_RUN_DIR", "/run/phonekey")
+sys.path.insert(0, os.environ.get("PHONEKEY_LIB", "/usr/local/lib/phonekey" if sys.platform == "darwin" else "/usr/lib/phonekey"))
+from phonekey import osinfo
+RUN_DIR = os.environ.get("PHONEKEY_RUN_DIR", osinfo.RUN_DIR)
 
 
 class Admin:
@@ -13,7 +14,7 @@ class Admin:
         try:
             self.s.connect(os.path.join(RUN_DIR, "admin.sock"))
         except (FileNotFoundError, ConnectionRefusedError):
-            sys.exit("phonekeyd is not running (try: sudo systemctl start phonekeyd)")
+            sys.exit("phonekeyd is not running (try: %s)" % osinfo.RESTART_HINT)
         except PermissionError:
             sys.exit("permission denied: run with sudo")
 
